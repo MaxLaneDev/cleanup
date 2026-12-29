@@ -1,0 +1,34 @@
+[package]
+name = "cleanup"
+version = "0.1.0"
+edition = "2024"
+authors = ["Max Lane"]
+repository = "https://github.com/MaxLaneDev/cleanup"
+license = "MIT"
+publish = false
+
+[dependencies]
+glob = "0.3"
+libc = "0.2"
+gpui = { version = "0.3", default-features = false }
+gpui_platform = { version = "0.3", default-features = false, features = ["font-kit", "runtime_shaders"] }
+plist = "1"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+    "NSAppearance", "NSBitmapImageRep", "NSGlassEffectView", "NSGraphics",
+    "NSGraphicsContext", "NSImage", "NSImageRep", "NSResponder", "NSView",
+    "NSRunningApplication", "NSWindow", "NSWorkspace", "objc2-core-graphics", "objc2-quartz-core",
+] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSData", "NSEnumerator", "NSError", "FoundationErrors", "NSFileManager", "NSLocale", "NSString", "NSURL", "NSUserDefaults", "NSValue"] }
+objc2-core-image = { version = "0.3.2", default-features = false, features = ["CIFilter", "CIImage", "objc2-core-foundation", "objc2-core-graphics"] }
+objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["CALayer", "CATransaction", "objc2-core-foundation"] }
+image = { version = "0.25", default-features = false }
+raw-window-handle = "0.6"
+rayon = "1.12"
+tempfile = "3"
+
+[profile.dev]
+debug = 0
+
+[profile.dev.package.cleanup]
+opt-level = 2

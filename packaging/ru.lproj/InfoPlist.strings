@@ -1,0 +1,5 @@
+"NSDesktopFolderUsageDescription" = "Cleanup запрашивает доступ к Рабочему столу, чтобы показать список файлов и их размер.";
+"NSDocumentsFolderUsageDescription" = "Cleanup запрашивает доступ к папке «Документы», чтобы показать список файлов и их размер.";
+"NSDownloadsFolderUsageDescription" = "Cleanup запрашивает доступ к папке «Загрузки», чтобы показать список файлов и их размер.";
+"NSNetworkVolumesUsageDescription" = "Cleanup запрашивает доступ к сетевым папкам, чтобы показать список файлов и их размер.";
+"NSRemovableVolumesUsageDescription" = "Cleanup запрашивает доступ к внешним дискам, чтобы показать список файлов и их размер.";

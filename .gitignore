@@ -1,0 +1,44 @@
+# Cargo and macOS packages
+/target/
+/dist/
+*.app/
+*.dmg
+*.dSYM/
+
+# Local tools and credentials
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*~
+*.log
+.env
+.env.*
+!.env.example
+*.p12
+*.p8
+*.keychain-db
+
+# Assistant workspaces, indexes, prompts and local instructions
+.agents/
+.aider*
+.claude/
+.codegraph/
+.codex/
+.continue/
+.cursor/
+.gemini/
+.omp/
+.opencode/
+.paseo/
+.paseo-*
+.windsurf/
+.worktrees/
+AGENTS.md
+AGENTS.local.md
+CLAUDE.md
+CLAUDE.local.md
+GEMINI.md
+.cursorrules
+.windsurfrules
+/paseo.json

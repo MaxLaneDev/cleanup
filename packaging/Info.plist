@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleExecutable</key><string>cleanup</string>
+    <key>CFBundleName</key><string>Cleanup</string>
+    <key>CFBundleDevelopmentRegion</key><string>en</string>
+    <key>CFBundleLocalizations</key>
+    <array><string>en</string><string>ru</string></array>
+    <key>CFBundleDisplayName</key><string>Cleanup</string>
+    <key>CFBundleIdentifier</key><string>local.cleanup.desktop</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleIconFile</key><string>Cleanup.icns</string>
+    <key>CFBundleVersion</key><string>1</string>
+    <key>NSHumanReadableCopyright</key><string>© 2026 Max Lane</string>
+    <key>LSMinimumSystemVersion</key><string>14.0</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSPrincipalClass</key><string>NSApplication</string>
+    <key>NSDesktopFolderUsageDescription</key><string>Cleanup needs access to your Desktop to list files and show how much space they use.</string>
+    <key>NSDocumentsFolderUsageDescription</key><string>Cleanup needs access to Documents to list files and show how much space they use.</string>
+    <key>NSDownloadsFolderUsageDescription</key><string>Cleanup needs access to Downloads to list files and show how much space they use.</string>
+    <key>NSNetworkVolumesUsageDescription</key><string>Cleanup needs access to network volumes to list files and show how much space they use.</string>
+    <key>NSRemovableVolumesUsageDescription</key><string>Cleanup needs access to external drives to list files and show how much space they use.</string>
+</dict>
+</plist>
