@@ -24,6 +24,7 @@ struct Context {
 
 #[link(name = "CoreServices", kind = "framework")]
 unsafe extern "C" {
+    fn FSEventsGetCurrentEventId() -> u64;
     fn FSEventStreamCreate(
         allocator: *const c_void,
         callback: Callback,
@@ -122,6 +123,9 @@ unsafe extern "C" fn receive(
             changes.lost = true;
             break;
         }
+        if flags & 0x10 != 0 {
+            continue; // HistoryDone is a stream marker, not a path change.
+        }
         let bytes = unsafe { CStr::from_ptr(*paths.add(i)) }.to_bytes();
         let path = Path::new(std::ffi::OsStr::from_bytes(bytes));
         if path.starts_with(&inbox.markers) {
@@ -179,7 +183,8 @@ impl Watch {
                 receive,
                 &mut context,
                 &*paths,
-                u64::MAX,
+                // Cover changes during registration without waiting for a marker before scanning.
+                FSEventsGetCurrentEventId(),
                 0.001,
                 0x02 | 0x04 | 0x10,
             ); // NoDefer | WatchRoot | FileEvents
@@ -198,12 +203,11 @@ impl Watch {
                 FSEventStreamRelease(stream);
                 return None;
             }
-            let mut watch = Self {
+            Some(Self {
                 stream,
                 inbox,
                 _markers: temp,
-            };
-            (!watch.drain().lost).then_some(watch)
+            })
         }
     }
 

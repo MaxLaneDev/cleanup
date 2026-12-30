@@ -6,6 +6,8 @@ use gpui::{
 };
 use std::sync::Arc;
 
+const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
+
 struct AboutPanel {
     focus: FocusHandle,
     license_focus: FocusHandle,
@@ -85,7 +87,7 @@ impl AboutPanel {
             "enter" | "return" | "space" if self.license_focus.is_focused(window) => {
                 cx.open_with_system(&self.license)
             }
-            "enter" | "return" | "space" => cx.open_url(env!("CARGO_PKG_REPOSITORY")),
+            "enter" | "return" | "space" => cx.open_url(REPOSITORY),
             _ => return,
         }
         cx.stop_propagation();
@@ -132,8 +134,10 @@ impl Render for AboutPanel {
                     .line_height(px(22.)),
             )
             .child(
-                link("repository", tr("Cleanup on GitHub"))
-                    .on_click(|_, _, cx| cx.open_url(env!("CARGO_PKG_REPOSITORY"))),
+                link("repository", REPOSITORY.trim_start_matches("https://"))
+                    .aria_label(tr("Cleanup on GitHub"))
+                    .underline()
+                    .on_click(|_, _, cx| cx.open_url(REPOSITORY)),
             )
             .child(secondary(concat!("© 2026 ", env!("CARGO_PKG_AUTHORS"))))
             .child(

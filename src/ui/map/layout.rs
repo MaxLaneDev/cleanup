@@ -17,7 +17,12 @@ fn tile_fits(width: f32, height: f32) -> bool {
     width - 2. * TILE_INSET >= MIN_TILE_WIDTH && height - 2. * TILE_INSET >= MIN_TILE_HEIGHT
 }
 
-pub(super) fn tile_layout(items: &[disk::Item], total: u64, width: f32, height: f32) -> TileLayout {
+pub(super) fn tile_layout<'a>(
+    items: impl IntoIterator<Item = &'a disk::Item>,
+    total: u64,
+    width: f32,
+    height: f32,
+) -> TileLayout {
     if total == 0 || !tile_fits(width, height) {
         return TileLayout::default();
     }
@@ -27,7 +32,7 @@ pub(super) fn tile_layout(items: &[disk::Item], total: u64, width: f32, height: 
     let mut individual = 0;
     let mut other_bytes = total;
     for item in items
-        .iter()
+        .into_iter()
         .take(MAX_INDIVIDUAL_TILES)
         .take_while(|item| item.bytes != 0)
     {

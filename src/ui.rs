@@ -363,7 +363,10 @@ impl Cleanup {
             Page::System if self.categories.is_empty() => self.refresh(cx),
             Page::Leftovers => self.refresh(cx),
             Page::Apps if self.apps.is_empty() => self.refresh(cx),
-            Page::Map => self.scan(cx),
+            Page::Map => {
+                self.sync_volumes();
+                self.browse(cx);
+            }
             _ => cx.notify(),
         }
     }

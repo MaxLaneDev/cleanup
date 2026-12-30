@@ -17,6 +17,8 @@ struct Snapshot {
     folder: PathBuf,
     scan: Arc<disk::Scan>,
     total: u64,
+    // Partial tiles change size while the list and its click targets stay in place.
+    ranking: Vec<usize>,
     layout: std::cell::RefCell<Option<(f32, f32, TileLayout)>>,
 }
 
@@ -27,8 +29,37 @@ impl Snapshot {
             folder,
             scan,
             total,
+            ranking: Vec::new(),
             layout: Default::default(),
         }
+    }
+
+    fn update_progress(&mut self, counts: &disk::Progress) -> bool {
+        let items = &mut Arc::get_mut(&mut self.scan)
+            .expect("exclusive preview")
+            .items;
+        let mut changed = self.ranking.is_empty() && self.total > 0;
+        for item in items.iter_mut().filter(|item| item.is_dir) {
+            let bytes = counts[&item.path].load(Ordering::Relaxed);
+            if bytes != item.bytes {
+                item.bytes = bytes;
+                changed = true;
+            }
+        }
+        if changed {
+            self.total = items.iter().map(|item| item.bytes).sum();
+            self.ranking.clear();
+            self.ranking
+                .extend((0..items.len()).filter(|&i| items[i].bytes > 0));
+            self.ranking
+                .sort_unstable_by_key(|&i| (std::cmp::Reverse(items[i].bytes), i));
+            self.layout.get_mut().take();
+        }
+        changed
+    }
+
+    fn item_index(&self, rank: usize) -> usize {
+        self.ranking.get(rank).copied().unwrap_or(rank)
     }
 
     fn layout(&self, width: f32, height: f32) -> std::cell::RefMut<'_, TileLayout> {
@@ -44,7 +75,12 @@ impl Snapshot {
                     (
                         width,
                         height,
-                        tile_layout(&self.scan.items, self.total, width, height),
+                        if self.ranking.is_empty() {
+                            tile_layout(&self.scan.items, self.total, width, height)
+                        } else {
+                            let ranked = self.ranking.iter().map(|&ix| &self.scan.items[ix]);
+                            tile_layout(ranked, self.total, width, height)
+                        },
                     )
                 })
                 .2
@@ -257,6 +293,31 @@ mod tests {
     }
 
     #[test]
+    fn partial_tiles_rerank_without_moving_rows_or_reusing_stale_geometry() {
+        let mut scan = disk::Scan {
+            items: items(&[0, 0]),
+            largest: Vec::new(),
+            skipped: 0,
+        };
+        for (i, item) in scan.items.iter_mut().enumerate() {
+            item.is_dir = true;
+            item.path = i.to_string().into();
+        }
+        let mut view = Snapshot::new("/".into(), Arc::new(scan));
+        let counts = disk::Progress::from([("0".into(), 0.into()), ("1".into(), 100.into())]);
+        assert!(view.update_progress(&counts));
+        assert_eq!(view.item_index(0), 1);
+        assert_eq!(view.layout(600., 380.).individual, 1);
+        counts[Path::new("0")].store(200, Ordering::Relaxed);
+        assert!(view.update_progress(&counts));
+        assert_eq!(view.item_index(0), 0);
+        assert_eq!(view.total, 300);
+        assert_eq!(view.layout(600., 380.).individual, 2);
+        assert_eq!(view.scan.items[1].path, Path::new("1"));
+        assert!(!view.update_progress(&counts));
+    }
+
+    #[test]
     fn repeated_frames_and_resize_keep_the_same_scan_but_fit_the_new_bounds() {
         let scan = Arc::new(disk::Scan {
             items: items(&[400, 200, 150, 100, 50, 25, 10]),
@@ -390,7 +451,7 @@ fn filename(path: &Path) -> String {
 }
 
 impl Cleanup {
-    fn browse(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn browse(&mut self, cx: &mut Context<Self>) {
         self.map.cancel();
         self.map.nav.menu = None;
         self.map.nav.error = None;
@@ -399,6 +460,7 @@ impl Cleanup {
         self.generation += 1;
         let generation = self.generation;
         self.busy = Some(tr("Checking for changes…"));
+        cx.notify();
         let task = cx.background_spawn(async move { history.lock().unwrap().cached(&folder) });
         cx.spawn(async move |entity, cx| {
             let cached = task.await;
@@ -419,6 +481,41 @@ impl Cleanup {
         .detach();
     }
 
+    fn show_preview(
+        &mut self,
+        mut preview: Snapshot,
+        counts: Arc<disk::Progress>,
+        cx: &mut Context<Self>,
+    ) {
+        preview.update_progress(&counts);
+        self.map.preview = Some(preview);
+        cx.notify();
+        let generation = self.generation;
+        cx.spawn(async move |entity, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(150))
+                    .await;
+                let active = entity.update(cx, |this, cx| {
+                    if this.generation != generation {
+                        return false;
+                    }
+                    let Some(view) = &mut this.map.preview else {
+                        return false;
+                    };
+                    if view.update_progress(&counts) {
+                        cx.notify();
+                    }
+                    true
+                });
+                if !matches!(active, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
     pub(super) fn scan(&mut self, cx: &mut Context<Self>) {
         self.sync_volumes();
         self.map.nav.menu = None;
@@ -435,9 +532,13 @@ impl Cleanup {
         cx.notify();
         let history = self.map.history.clone();
         let first = cx.background_spawn(async move {
-            let listing = disk::list(&folder, &cancelled)?;
-            let preview = map_preview(&folder, &home, &listing, hint.as_deref())
-                .map(|scan| Snapshot::new(folder.clone(), Arc::new(scan)));
+            let mut listing = disk::list(&folder, &cancelled)?;
+            let preview = map_preview(&folder, &home, &listing, hint.as_deref()).map(|scan| {
+                (
+                    Snapshot::new(folder.clone(), Arc::new(scan)),
+                    listing.track(),
+                )
+            });
             let measure = move || {
                 let result = history
                     .lock()
@@ -451,13 +552,12 @@ impl Cleanup {
             let result = match first.await {
                 Ok((preview, measure)) => {
                     let task = cx.background_spawn(async move { measure() });
-                    if let Some(preview) = preview {
+                    if let Some((preview, counts)) = preview {
                         let _ = entity.update(cx, |this, cx| {
                             if this.generation == generation
                                 && !this.map.cancelled.load(Ordering::Acquire)
                             {
-                                this.map.preview = Some(preview);
-                                cx.notify();
+                                this.show_preview(preview, counts, cx);
                             }
                         });
                     }
@@ -577,6 +677,7 @@ impl Cleanup {
         let generation = self.generation;
         for &(ix, x, y, w, h) in &layout.rectangles {
             let other = ix == layout.individual;
+            let ix = snapshot.item_index(ix);
             let (name, bytes, color) = if other {
                 (tr("Other").into(), layout.other_bytes, 0x525b69)
             } else {
@@ -705,7 +806,7 @@ impl Cleanup {
         let mut without_tile = 0;
         let mut main = line().flex_1().min_h_0().gap(px(MAP_GAP));
         if !list_only {
-            main = main.child(if preview {
+            main = main.child(if preview && total == 0 {
                 activity::waiting(tr("Calculating disk usage…"))
             } else {
                 let tiles = snapshot.layout(
@@ -756,8 +857,10 @@ impl Cleanup {
                                 let item = &entries[ix];
                                 let name = filename(&item.path);
                                 let compact = list_only && !largest;
-                                let amount = if preview && item.is_dir {
+                                let amount = if preview && item.bytes == 0 {
                                     "…".into()
+                                } else if preview && item.is_dir {
+                                    format!("≥ {}", size(item.bytes))
                                 } else {
                                     size(item.bytes)
                                 };
@@ -826,12 +929,14 @@ impl Cleanup {
                 .flex_none()
                 .h(px(FOOTER_HEIGHT))
                 .justify_between()
-                .child(label(if preview {
+                .child(label(if preview && total > 0 {
+                    trf!("Counted: {}", size(total))
+                } else if preview {
                     trf!("Items: {}", scan.items.len())
                 } else {
                     trf!("Used: {}", size(total))
                 }))
-                .child(if preview && !list_only {
+                .child(if preview && !list_only && total == 0 {
                     secondary(tr("You can open folders while the scan runs."))
                 } else if preview {
                     activity::inline("measuring-folders", tr("Calculating folder sizes…"))

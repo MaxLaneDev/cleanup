@@ -1,13 +1,13 @@
 use rayon::prelude::*;
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap, HashSet, hash_map::Entry as HashEntry};
+use std::collections::{BinaryHeap, HashMap, hash_map::Entry as HashEntry};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirEntry, Metadata, ReadDir};
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 #[cfg(target_os = "macos")]
 mod bulk;
@@ -57,15 +57,29 @@ pub fn scan_while(root: &Path, cancelled: &AtomicBool, parallel: bool) -> io::Re
     measure(list(root, cancelled)?, cancelled, parallel, None)
 }
 
+pub type Progress = HashMap<PathBuf, AtomicU64>;
+
 pub struct Listing {
     root: PathBuf,
     device: u64,
     inode: u64,
     entries: Vec<(PathBuf, Usage)>,
     skipped: usize,
+    progress: Option<Arc<Progress>>,
 }
 
 impl Listing {
+    pub fn track(&mut self) -> Arc<Progress> {
+        let counts = Arc::new(
+            self.entries
+                .iter()
+                .filter(|(_, usage)| usage.is_dir)
+                .map(|(path, _)| (path.clone(), AtomicU64::new(0)))
+                .collect::<Progress>(),
+        );
+        self.progress = Some(counts.clone());
+        counts
+    }
     pub fn preview(&self) -> Option<Scan> {
         if self.entries.len() > 32_768 || !self.entries.iter().any(|(_, usage)| usage.is_dir) {
             return None;
@@ -75,7 +89,11 @@ impl Listing {
             .iter()
             .map(|(path, usage)| Item {
                 path: path.clone(),
-                bytes: if usage.is_dir { 0 } else { usage.bytes },
+                bytes: if usage.is_dir || usage.hardlink.is_some() {
+                    0
+                } else {
+                    usage.bytes
+                },
                 is_dir: usage.is_dir,
             })
             .collect::<Vec<_>>();
@@ -114,6 +132,7 @@ pub fn list(root: &Path, cancelled: &AtomicBool) -> io::Result<Listing> {
         inode: metadata.ino(),
         entries,
         skipped,
+        progress: None,
     })
 }
 
@@ -136,6 +155,8 @@ fn measure(
         },
         index,
         cached: index.is_some_and(history::Index::has_entries),
+        progress: listing.progress.as_deref(),
+        counter: None,
     };
     let mut walk = Walk {
         items: Vec::with_capacity(listing.entries.len()),
@@ -157,7 +178,7 @@ fn measure(
             }
             let bytes = if usage
                 .hardlink
-                .is_none_or(|(inode, _)| walk.links.insert(inode))
+                .is_none_or(|(inode, expected)| walk.first_link(inode, expected, 1))
             {
                 if usage.is_file
                     && walk
@@ -187,7 +208,7 @@ fn measure(
         .collect();
     check_cancelled(cancelled)?;
     if let Some(index) = index {
-        if walk.links.is_empty() {
+        if walk.links.values().all(|&remaining| remaining == 0) {
             index.remember(&listing.root, &current);
         }
         for (path, scan) in &children {
@@ -467,6 +488,8 @@ struct Scanner<'a> {
     pool: Option<&'a rayon::ThreadPool>,
     index: Option<&'a history::Index>,
     cached: bool,
+    progress: Option<&'a Progress>,
+    counter: Option<&'a AtomicU64>,
 }
 
 impl Scanner<'_> {
@@ -478,10 +501,18 @@ impl Scanner<'_> {
                 && let Some(index) = index
                 && let Some(branch) = index.get(path)
             {
+                if let Some(counter) = self.counter {
+                    counter.fetch_add(branch.bytes, Ordering::Relaxed);
+                }
                 return Ok(branch);
             }
             let rows = depth == 0 || index.is_some_and(history::Index::has_room);
-            let branch = self.scan_branch(path, depth, rows)?;
+            let scanner = Self {
+                counter: self.counter.or_else(|| self.progress?.get(path)),
+                progress: None,
+                ..*self
+            };
+            let branch = scanner.scan_branch(path, depth, rows)?;
             if let Some(index) = index {
                 index.save(path, &branch, depth == 0);
             }
@@ -506,9 +537,18 @@ impl Scanner<'_> {
         let pool = self.pool.filter(|_| depth < FORK_DEPTH);
         let mut pending: Vec<(PathBuf, u64)> = Vec::new();
         let mut dirs = vec![entries];
+        let mut unreported = 0u64;
         while let Some(dir) = dirs.last_mut() {
             check_cancelled(self.cancelled)?;
-            let Some(entry) = dir.next() else {
+            let next = dir.next();
+            // Batch counter writes, but publish even inside a single large directory.
+            if unreported > 0 && (next.is_none() || unreported >= 16 * 1024 * 1024) {
+                if let Some(counter) = self.counter {
+                    counter.fetch_add(unreported, Ordering::Relaxed);
+                }
+                unreported = 0;
+            }
+            let Some(entry) = next else {
                 dirs.pop();
                 if !split && pending.len() == 1 {
                     let (path, _) = pending.pop().unwrap();
@@ -525,6 +565,9 @@ impl Scanner<'_> {
                 branch.merge_dirs(&mut pending, self, depth)?;
             }
             let bytes = branch.account(usage, &entry);
+            if usage.hardlink.is_none() {
+                unreported = unreported.saturating_add(bytes);
+            }
             if usage.is_dir {
                 let path = entry.path();
                 if split
@@ -548,7 +591,7 @@ impl Scanner<'_> {
 
 #[derive(Default)]
 struct Walk {
-    links: HashSet<u64>,
+    links: HashMap<u64, u64>,
     largest: Largest,
     items: Vec<Item>,
     children: Vec<(u64, PathBuf, Scan)>,
@@ -556,6 +599,16 @@ struct Walk {
 }
 
 impl Walk {
+    // A view is reusable only when every alias is covered by the same event stream.
+    fn first_link(&mut self, inode: u64, expected: u64, seen: u64) -> bool {
+        let (remaining, first) = match self.links.entry(inode) {
+            HashEntry::Vacant(slot) => (slot.insert(expected), true),
+            HashEntry::Occupied(slot) => (slot.into_mut(), false),
+        };
+        *remaining = remaining.checked_sub(seen).unwrap_or(u64::MAX);
+        first
+    }
+
     fn flush(
         &mut self,
         pending: &mut Vec<(PathBuf, u64)>,
@@ -570,7 +623,7 @@ impl Walk {
             scanner.batch(pending, 0)
         }?;
         for ((path, bytes), branch) in pending.drain(..).zip(branches) {
-            self.merge(path, bytes, branch, scanner.cancelled)?;
+            self.merge(path, bytes, branch, scanner)?;
         }
         Ok(())
     }
@@ -586,8 +639,9 @@ impl Walk {
             rows,
             skipped,
         }: Branch,
-        cancelled: &AtomicBool,
+        scanner: &Scanner<'_>,
     ) -> io::Result<()> {
+        let cancelled = scanner.cancelled;
         check_cancelled(cancelled)?;
         let mut bytes = own_bytes.saturating_add(bytes);
         let mut rows = rows.filter(|rows| !rows.is_empty());
@@ -595,7 +649,7 @@ impl Walk {
         if rows.is_some() {
             for (inode, link) in &links {
                 check_cancelled(cancelled)?;
-                if link.seen != link.expected || self.links.contains(inode) {
+                if link.seen != link.expected || self.links.contains_key(inode) {
                     rows = None;
                     break;
                 }
@@ -603,7 +657,7 @@ impl Walk {
         }
         for (inode, link) in links {
             check_cancelled(cancelled)?;
-            if self.links.insert(inode) {
+            if self.first_link(inode, link.expected, link.seen) {
                 bytes = bytes.saturating_add(link.bytes);
                 if let Some(file) = link.file {
                     if rows.is_some() {
@@ -640,6 +694,10 @@ impl Walk {
             for (Reverse(bytes), path) in largest.0 {
                 self.largest.add(bytes, path);
             }
+        }
+        // Only the ordered merge can attribute hard links shared by sibling folders.
+        if let Some(counter) = scanner.progress.and_then(|progress| progress.get(&path)) {
+            counter.store(bytes, Ordering::Relaxed);
         }
         self.items.push(Item {
             path,
@@ -748,6 +806,29 @@ mod tests {
             measure(listing, &cancelled, true, None).unwrap_err().kind(),
             io::ErrorKind::Interrupted
         );
+    }
+
+    #[test]
+    fn live_totals_match_ordered_hard_link_attribution_in_both_modes() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        for name in ["a/deep", "b", "c/empty"] {
+            fs::create_dir_all(root.join(name)).unwrap();
+        }
+        fs::write(root.join("a/deep/data"), [1; 8192]).unwrap();
+        fs::write(root.join("b/only"), [2; 4096]).unwrap();
+        fs::hard_link(root.join("a/deep/data"), root.join("b/alias")).unwrap();
+        let expected = scan(root).unwrap();
+        let flag = AtomicBool::new(false);
+        for parallel in [false, true] {
+            let mut listing = list(root, &flag).unwrap();
+            let counts = listing.track();
+            let result = measure(listing, &flag, parallel, None).unwrap();
+            assert_eq!(result.current, expected);
+            for item in &expected.items {
+                assert_eq!(counts[&item.path].load(Ordering::Relaxed), item.bytes);
+            }
+        }
     }
 
     #[test]

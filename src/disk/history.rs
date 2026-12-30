@@ -387,6 +387,27 @@ mod tests {
     }
 
     #[test]
+    fn reuse_with_internal_aliases_stops_at_unwatched_links() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("view");
+        fs::create_dir_all(root.join("child")).unwrap();
+        let file = root.join("child/file");
+        fs::write(&file, [1; 8192]).unwrap();
+        fs::hard_link(&file, root.join("alias")).unwrap();
+        let mut history = History::default();
+        let original = refresh(&mut history, &root, true);
+        assert!(Arc::ptr_eq(&history.cached(&root).unwrap(), &original));
+        assert!(history.cached(&root.join("child")).is_none());
+        fs::write(root.join("alias"), [2; 16384]).unwrap();
+        assert!(history.cached(&root).is_none());
+        fs::hard_link(&file, temp.path().join("external")).unwrap();
+        let mut other = History::default();
+        let with_external = refresh(&mut other, &root, false);
+        assert!(other.cached(&root).is_none());
+        assert_eq!(with_external.largest[0].bytes, 16384);
+    }
+
+    #[test]
     fn deleting_one_hard_link_does_not_remove_the_surviving_allocation() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();

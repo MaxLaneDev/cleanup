@@ -93,7 +93,7 @@ impl Maps {
 }
 
 impl Cleanup {
-    pub(super) fn sync_volumes(&mut self) -> bool {
+    pub(in crate::ui) fn sync_volumes(&mut self) -> bool {
         self.map
             .update_volumes(native::volumes(), &mut self.folder, &self.home)
     }
